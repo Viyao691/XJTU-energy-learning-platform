@@ -32,13 +32,13 @@
 
 ## 🎬 平台演示
 
-**约 5 分 15 秒，看一遍从论文发现、研读到学习与科研实践的完整操作。**
+**约 5 分钟，看一遍从论文发现、研读到学习与科研实践的完整操作。**
 
 点击下方预览进入播放器，直接观看完整视频，支持进度跳转、音量调节和全屏。
 
 [![能研智助 · 点击在线播放完整演示](docs/github/screenshots/demo-preview.gif)](https://viyao691.github.io/XJTU-energy-learning-platform/)
 
-[**▶ 在线播放完整演示**](https://viyao691.github.io/XJTU-energy-learning-platform/) · [下载原版 1080p MP4](https://github.com/Viyao691/XJTU-energy-learning-platform/releases/download/platform-demo-2026-10-11/energy-platform-demo-1080p.mp4) · [视频发布页](https://github.com/Viyao691/XJTU-energy-learning-platform/releases/tag/platform-demo-2026-10-11)
+[**▶ 在线播放完整演示**](https://viyao691.github.io/XJTU-energy-learning-platform/) · [下载原版 1080p MP4](https://github.com/Viyao691/XJTU-energy-learning-platform/releases/download/platform-demo-2026-10-11/energy-platform-demo-2026-12-1080p.mp4) · [视频发布页](https://github.com/Viyao691/XJTU-energy-learning-platform/releases/tag/platform-demo-2026-10-11)
 
 ## 解决的问题
 
