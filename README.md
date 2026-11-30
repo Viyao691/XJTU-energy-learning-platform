@@ -6,6 +6,8 @@
 
 [在线体验](https://energy.viyao.cn)　·　[观看演示 · 5 分钟](https://viyao691.github.io/XJTU-energy-learning-platform/)　·　[Web 源码](https://github.com/Viyao691/XJTU-energy-learning-platform/tree/codex/energy-web-handoff-20261015)　·　[安装运行](#快速开始)
 
+[![能研智助操作演示动图，点击观看 5 分钟完整版](docs/github/screenshots/demo-preview.gif)](https://viyao691.github.io/XJTU-energy-learning-platform/)
+
 ![能研智助网页版首页](docs/github/screenshots/home-light.jpg)
 
 席铭蔚于 2026 年独立开发，负责产品设计、前后端开发、AI 集成与部署。网页版支持浏览公开知识，登录后可使用个人论文库和科研工作区。本仓库的 `main` 分支提供本地运行版本。
