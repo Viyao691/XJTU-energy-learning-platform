@@ -1,0 +1,38 @@
+name: energy-review
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.web
+    environment:
+      ENERGY_WEB_MODE: "false"
+      DATABASE_URL: sqlite:////data/review.db
+      PAPER_STORAGE_PATH: /data/papers
+      BACKUP_PATH: /data/backups
+      MODEL_PROVIDER: mock
+      EMBEDDING_PROVIDER: mock
+    volumes: [review_data:/data]
+    command: ["sh", "-ec", "python -m alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile.web
+      args:
+        ENERGY_WEB_MODE: "false"
+    environment:
+      ENERGY_WEB_MODE: "false"
+      BACKEND_API_URL: http://backend:8000
+      HOSTNAME: 0.0.0.0
+    ports:
+      - "127.0.0.1:${REVIEW_PORT:-3188}:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+volumes:
+  review_data:
+

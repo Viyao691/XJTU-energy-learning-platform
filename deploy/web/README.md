@@ -1,51 +1,44 @@
-# 4GB共机网站部署
+# Web 应用部署与验证
 
-当前工作区源码为来源。所有镜像在本机/CI构建，服务器不编译。保持考试大王原项目、数据和配额；储能使用独立目录、SQLite和卷。
+## 本机独立体验
 
-## 准备与迁移
-
-1. 运行`scripts/web/server_capacity.py`取得实际资源。2026-10-14只读快照物理内存3655MiB、available2330MiB、磁盘13.17GiB；不是负载峰值验收。
-2. 构建并导出两个镜像、复制`compose.web.yml`及`.env.web.example`到`/srv/energy-research-web`。域名为energy.viyao.cn；边缘网络已核实为exam-king-beta_edge。
-3. 用户已选择沿用既有SMTP邮箱作为管理员。`scripts/web/bootstrap_server.py`在服务器私密生成新环境文件，保留已有.env.web，不输出凭据；禁止将真实.env放进源码、日志或镜像。
-4. 启动之前显式迁移，不让Web进程自行升级数据库：
+安装 Git 和带 Compose v2 的 Docker。首次构建需能访问 Docker Hub、npm、PyPI、Debian 软件源和 SQLite 下载站点。请在新目录中执行以下命令。
 
 ```sh
-cd /srv/energy-research-web
-docker compose -f compose.web.yml --env-file .env.web config --quiet
-docker compose -f compose.web.yml --env-file .env.web run --rm --no-deps backend python -m alembic upgrade head
-docker compose -f compose.web.yml --env-file .env.web up -d --no-build
+git clone --single-branch --branch codex/energy-web-handoff-20261015 https://github.com/Viyao691/XJTU-energy-learning-platform.git
+cd XJTU-energy-learning-platform
+docker compose -f compose.web.local.yml --env-file .env.web.local.example up -d --build
+docker compose -f compose.web.local.yml ps
 ```
 
-首次是空库，不导入本机私人论文/笔记。已有库先用一致备份并保留受管文件；0031的owner0属于原桌面用户，不公开。0031不自动降级合并不同用户，需恢复兼容的改前备份。
+打开 [论文库问答](http://127.0.0.1:3188/knowledge)。默认使用独立数据卷、单用户模式和 Mock，免账号与密钥。只绑定本机，禁止将此配置对公网开放。首次启动自动运行 Alembic 迁移。若端口已占用，将模板复制为 `.env.web.local`，修改 REVIEW_PORT，再将命令中的环境文件名改成该文件名。
 
-## 域名与入口
+1. 在论文库导入有使用权、含文字层的 PDF。打开问答页建立索引。
+2. 查询文中的材料编号，检查候选摘录及原页入口。Mock 只验证流程，无索引时页面应提示先更新索引。
+3. 通过 `docker compose -f compose.web.local.yml logs --tail 50 backend` 排查迁移或启动问题。用 `docker compose -f compose.web.local.yml down` 停止服务并保留数据卷。
 
-DNSPod新增energy A指向115.159.51.147。追加`energy.Caddyfile`站点块到既有Caddyfile，保留原全局和viyao.cn块；先保存配置副本、validate，再reload。
+## 论文库问答与模型能力
 
-现有Caddy可以经原edge网络访问新energy-web别名，无需增加80/443监听或重建考试大王。API没有发布主机端口。AUTH_TRUST_PROXY只在此入口覆盖X-Energy-Client-IP、Next转发、API无直接公网入口的部署中启用。
+普通请求仍返回 JSON。前端通过 POST 请求的 Accept 头选择 text/event-stream，接收检索、生成、引用检查和结果事件。停止接收可中止前端读取，已发出的服务商请求仍可能计费。旧模型可关闭流式回答。
 
-公开知识名单由frontend/components/auth/routes.ts定义；API公开名单由backend/app/web_access.py定义。私有数据不公共缓存。邮箱会话是host-only、Secure Cookie；正式登录需HTTPS。
+启用科研助手时，兼容 Chat Completions 的 openai_compatible、deepseek、zhipu 配置需要同时支持 tools 和流式响应。每次问答最多两次模型工具决策和一次生成，另有向量请求。仅开放 inspect_table 和 compare_values。工具只读本轮证据，支持完整英文表头、储热材料代码及固定列顺序，覆盖潜热、熔点、密度、比热容、导热系数、热容比与充热效率。缺少表头、跨来源或重复匹配时应回到原表确认。摘要和笔记不能作为参数表。模型标注的证据编号仅表示其引用意图。
 
-2026-10-15账号入口区分注册与登录：新用户通过`/api/v1/auth/register`创建验证账号，`/login`仅登录已有账号；验证码`intent`为login/register时会先检查账号状态。游客登录为公开浏览弹窗，不创建账号或科研会话。已有用户与会话无需迁移。
+默认全库和单篇问答以向量相似度为基础，结合字母数字词和表头排序。对非 Mock 检索使用 0.15 的初始相似度下限，按明确的相变材料代码筛选。阈值不代表正确概率，更换向量模型后应重新检查误拒与漏拒。
 
-2026-10-15紧凑账号版本增加密码：注册须传email/code/password，默认登录传email/password；“忘记密码”切换旧email/code登录。先备份数据库，再显式升级Alembic0033，新增nullable password_hash及持久化失败限流表，保留既有用户/会话。旧账号password为空时使用验证码登录，不代设密码。密码采用随机盐PBKDF2-SHA256；每15分钟邮箱5次/IP20次失败触发限制。手机菜单、账户卡、登录表单及A正式Logo细节见[审查记录](../../docs/mobile/2026-10-15-compact-account-audit.md)。
+## 公网多用户部署
 
-## 资源与费用边界
+使用 `compose.web.yml`。本机体验的单用户数据与正式账号相互独立。将 `.env.web.example` 复制为 `.env.web`，限制为部署用户可读。依赖见 backend/requirements.web.txt、frontend/package.json 和 frontend/package-lock.json。
 
-新Web/API上限256/512MiB、CPU0.25/1核。实际服务器不是4096MiB，需要混合负载后判断持续容量；不按配置上限宣称支持某个用户人数。
+- 设置 WEB_ORIGIN 为自己的 HTTPS 域名，ENERGY_EDGE_NETWORK 为现有反向代理的 Docker 网络。前端服务别名为 energy-web，内部端口 3000。代理须转发 Host 与协议头，关闭 SSE 路由缓冲，配置足够的读取超时。
+- 设置 AUTH_ADMIN_EMAIL、随机 AUTH_CODE_SECRET 和 AUTH_SMTP_*。仅在可信代理覆盖转发头时启用 AUTH_TRUST_PROXY。使用邮箱验证码注册独立测试用户，再设置密码。不要在仓库中记录账号、密钥或用户数据。
+- 按环境模板配置后端模型、向量模型及服务商费用预算。预留上限为零时远端调用关闭。生产镜像应使用独立版本标签，发布前备份数据库和上传文件。在构建主机完成构建并将相同标签的镜像传至服务器。
+- 部署后检查容器健康、网页登录、个人数据隔离、索引、回答和原页回查。在一个用户下上传的论文不得出现在另一账号中。
 
-首版原生PDF最多100页、30MiB、提取文本2M字符，解析并发1；每人受管PDF/CSV/导出等总量200MiB；表格5MiB/10000行/200列。重型OCR/视觉/语音/全库重建及个人自动订阅关闭。轻量镜像不含Pandoc，Markdown/文本可导出，依赖Pandoc的Office导出尚未开放。
+```sh
+docker compose -f compose.web.yml --env-file .env.web config --quiet
+docker compose -f compose.web.yml --env-file .env.web build
+docker compose -f compose.web.yml --env-file .env.web run --rm --no-deps backend python -m alembic upgrade head
+docker compose -f compose.web.yml --env-file .env.web up -d --no-build
+docker compose -f compose.web.yml --env-file .env.web ps
+```
 
-LLM与嵌入的单次预留额默认0，真实付费调用关闭。配置供应商密钥、模型及经过核实的费用预留后再开放。账本是保守额度占用，实际费用字段保持未知，不能当供应商账单；失败占用不释放，不自动重试。已有桌面输出预算保持，不能压低科研深度来模拟性能提升。
-
-用户批准复用本机正式DeepSeek V4 Pro配置，scripts/web/reuse_local_model.py只读解密本机数据卷，以受校验SSH stdin传入新站.env.web，不输出或保存临时明文。该脚本保持预留0，开放须另设单次预留。2026-10-14[官方价格](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)高峰输入未命中9元/百万tokens、输出27元/百万tokens；Web文本请求最多128000 UTF-8字节、64000输出tokens，超限拒绝而不截断，思考模式保持。按公开ByteLevel分词器推算内容最大约2.88元，可设3元保守占用；这不是托管分词器/实际收费的合同保证，价格变化需重核。用户确认的正式试运行额度为平台每日20元/月100元、每用户每日10元/月30元；每次保守占用3元，故每用户最多3份单独报告/UTC日。三类报告应从各自入口逐次生成，旧聚合入口已停用。
-
-本机嵌入为Ollama/BGE-M3，不能直接迁到4GB共机。远端嵌入接口已实现但尚无供应商配置，跨论文向量检索保持不可用。模型全站默认配置在服务器环境文件管理；现有系统设置中的UserSetting仍属当前管理员用户，不能作为全站模型设置发布界面。
-
-## 验收和恢复
-
-验收HTTPS/证书、真实验证码收信、两个用户私有数据、PDF上传/阅读/笔记、选定模型证据问答，以及一次共机负载和测试数据备份恢复。健康接口只证明服务/存储可用。
-
-保留上一对Web/API镜像和schema/备份点。纯Web可独立回退；迁移后不能只换旧API。Caddy异常恢复其改前配置并验证考试大王。新项目不得使用down -v或清理旧项目卷。
-
-未完成容量、真实模型费用和业务验收时，只报告已确认的功能与限制。部署状态以CURRENT_STATUS.md最新记录为准。

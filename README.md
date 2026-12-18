@@ -15,11 +15,19 @@
 
 </div>
 
-## 项目介绍
+
 
 **能研智助——面向储能领域的科研智慧学习平台**，围绕论文研读、专业学习、科研数据与研究实践，提供一体化的科研工作空间。
 
-项目由**作者 2026 年独立开发**，涵盖产品设计、前后端开发、AI 功能集成与部署。
+## Web 版与本地版
+
+席铭蔚（西安交通大学）于 2026 年独立开发，负责产品设计、前后端开发、AI 集成与部署。
+
+- [在线体验](https://energy.viyao.cn) 提供可登录的个人科研工作区。
+- [Web 源码与独立体验指南](https://github.com/Viyao691/XJTU-energy-learning-platform/blob/codex/energy-web-handoff-20261015/deploy/web/README.md) 介绍隔离运行、模型配置与上线前检查。
+- [main 分支](https://github.com/Viyao691/XJTU-energy-learning-platform/tree/main) 提供本地版本。两个分支的功能和配置分别演进。
+- [早期开发历史](https://github.com/Viyao691/energy-research-development-history) 保留 60 条早期提交，与本仓库的公开发布记录分开保存。
+
 
 [在线平台](https://energy.viyao.cn)提供论文研读、学习训练与科研工作区，支持账号登录和游客浏览。网站部署步骤见[部署说明](deploy/web/README.md)。
 
@@ -192,32 +200,17 @@
 
 [便携版使用说明](docs/github/PORTABLE.md) · [所有 Releases](https://github.com/Viyao691/XJTU-energy-learning-platform/releases)
 
-### 从源码启动
+### 从源码启动 Web 单用户体验版
 
 先安装 Docker Desktop，或 Docker Engine 与 Docker Compose。
 
 ```bash
-git clone https://github.com/Viyao691/XJTU-energy-learning-platform.git
+git clone --single-branch --branch codex/energy-web-handoff-20261015 https://github.com/Viyao691/XJTU-energy-learning-platform.git
 cd XJTU-energy-learning-platform
+docker compose -f compose.web.local.yml --env-file .env.web.local.example up -d --build
 ```
 
-**Windows · PowerShell**
-
-```powershell
-Copy-Item .env.example .env
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\start.ps1 -Rebuild
-```
-
-**Linux**
-
-```bash
-cp .env.example .env
-docker compose up -d --build
-```
-
-Windows 启动器会选择空闲端口并打印访问地址；Linux 默认访问 `http://localhost:3000`。
-
-[安装、配置与开发说明](docs/github/SETUP.md)
+访问 http://127.0.0.1:3188 。该模式免登录，默认 Mock，仅限本机。多用户部署与科研助手的模型要求见[部署说明](deploy/web/README.md)。
 
 ## 本地模型与运行方式
 
@@ -250,3 +243,4 @@ MIT 适用于项目代码；摄影、字体、图标及其他第三方素材遵�
 ## 网站部署
 
 Web 使用 `compose.web.yml`、`frontend/Dockerfile.web` 和 `backend/Dockerfile.web` 构建服务。配置模板、数据库迁移和部署步骤见[网站部署说明](deploy/web/README.md)。
+

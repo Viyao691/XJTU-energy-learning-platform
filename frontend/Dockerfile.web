@@ -10,7 +10,8 @@ WORKDIR /app
 COPY --from=dependencies /app/node_modules ./node_modules
 COPY frontend/ ./
 COPY scripts/web/ ./scripts/web/
-ENV ENERGY_WEB_MODE=true
+ARG ENERGY_WEB_MODE=true
+ENV ENERGY_WEB_MODE=${ENERGY_WEB_MODE}
 ENV PORTABLE_BUILD=1
 ENV BACKEND_API_URL=http://backend:8000
 RUN node scripts/web/optimize-public.mjs /app/public /app/public-web /app/public-optimization-summary.json \
@@ -20,7 +21,8 @@ RUN npm run build
 FROM node:24-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production
-ENV ENERGY_WEB_MODE=true
+ARG ENERGY_WEB_MODE=true
+ENV ENERGY_WEB_MODE=${ENERGY_WEB_MODE}
 ENV BACKEND_API_URL=http://backend:8000
 ENV PORT=3000
 ENV NODE_OPTIONS=--max-old-space-size=160
