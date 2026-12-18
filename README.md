@@ -10,7 +10,7 @@
 
 ![能研智助网页版首页](docs/github/screenshots/home-light.jpg)
 
-席铭蔚于 2026 年独立开发，负责产品设计、前后端开发、AI 集成与部署。网页版支持浏览公开知识，登录后可使用个人论文库和科研工作区。本仓库的 `main` 分支提供本地运行版本。
+席铭蔚（西安交通大学）于 2026 年独立开发，负责产品设计、前后端开发、AI 集成与部署。网页版支持浏览公开知识，登录后可使用个人论文库和科研工作区。本仓库的 `main` 分支提供本地运行版本。
 
 ## 功能介绍
 
@@ -120,6 +120,8 @@
 </details>
 
 ## 快速开始
+
+当前分支提供本地版。评估 Web 应用时请使用 [Web 部署与独立体验指南](https://github.com/Viyao691/XJTU-energy-learning-platform/blob/codex/energy-web-handoff-20261015/deploy/web/README.md)，其中包含账号模式、模型选择和论文库问答验证步骤。
 
 ### Windows 便携版
 
