@@ -290,6 +290,43 @@ export function buildPaperSearchQuery(params: PaperSearchParams): string {
   return query.toString();
 }
 
+export type ResearchEvent = { stage?: string; delta?: string; tool?: string; output?: string; result?: KnowledgeAnswer; error?: string };
+type ResearchOptions = { signal: AbortSignal; tools: boolean; stream: boolean; onEvent: (event: ResearchEvent) => void };
+
+async function askKnowledge(question: string, maxCitations = 6, history: KnowledgeHistoryTurn[] = [], options?: ResearchOptions): Promise<KnowledgeAnswer> {
+  const body = JSON.stringify({question, max_citations: maxCitations, history: history.slice(-4)});
+  if (!options?.stream) return request<KnowledgeAnswer>("/knowledge/ask", {method:"POST",body}, options?.signal);
+  const response = await fetch(BASE + "/knowledge/ask", {
+    method:"POST", body, signal:options.signal, cache:"no-store",
+    headers: {...csrfHeaders("POST"), "Content-Type":"application/json", Accept:"text/event-stream", "X-Research-Tools": options.tools ? "1" : "0"}
+  });
+  if (!response.ok) throw new Error(errorDetail(await response.json().catch(() => ({})), response.status));
+  if (response.headers.get("content-type")?.includes("application/json")) return response.json();
+  if (!response.body) throw new Error("未收到回答流");
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  try {
+    while (true) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      buffer += value;
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        if (!line.startsWith("data: ")) continue;
+        const event: ResearchEvent = JSON.parse(line.slice(6));
+        if (event.error) throw new Error(event.error);
+        if (event.result) return event.result;
+        options.onEvent(event);
+      }
+    }
+    throw new Error("回答中断，请重试");
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
+
+
 export const api = {
   health: (signal?: AbortSignal) => fetch("/backend-api/health", { cache: "no-store", signal }).then(async response => {
     if (!response.ok) throw new Error(`健康检查失败（${response.status}）`);
@@ -470,19 +507,7 @@ export const api = {
   knowledgeStatus: () => request<KnowledgeStatus>("/knowledge/status"),
   reindexKnowledge: () =>
     request<KnowledgeReindexResult>("/knowledge/reindex", { method: "POST" }),
-  askKnowledge: (
-    question: string,
-    maxCitations = 6,
-    history: KnowledgeHistoryTurn[] = []
-  ) =>
-    request<KnowledgeAnswer>("/knowledge/ask", {
-      method: "POST",
-      body: JSON.stringify({
-        question,
-        max_citations: maxCitations,
-        history: history.slice(-4)
-      })
-    }),
+  askKnowledge,
   savedConversations: () => request<{ items: SavedConversationSummary[] }>("/knowledge/conversations"),
   saveConversation: (turns: KnowledgeAnswer[], paperId?: number) =>
     request<SavedConversation>("/knowledge/conversations", {

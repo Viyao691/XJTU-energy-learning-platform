@@ -5,6 +5,7 @@ from pathlib import Path
 
 import fitz
 import pytest
+from fastapi import Request
 from fastapi.testclient import TestClient
 from app.paper_sources.base import SearchFilters, SourcePaper, SourceStatus
 
@@ -26,6 +27,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 def _two_page_pdf() -> bytes:
     document = fitz.open()
     try:
+        document.set_metadata({"title": "P2 layered oxide"})
         first = document.new_page()
         first.insert_text(
             (72, 72),
@@ -531,3 +533,104 @@ def test_paper_question_only_returns_evidence_from_the_requested_paper(
     assert response.status_code == 200
     assert response.json()["citations"]
     assert {item["paper_id"] for item in response.json()["citations"]} == {uploaded["id"]}
+
+def test_stream_status_and_final_answer(client):
+    import json
+    _upload(client)
+    client.post("/api/v1/knowledge/reindex")
+    response = client.post("/api/v1/knowledge/ask", headers={"Accept":"text/event-stream"},
+                           json={"question":"P2 sodium layered oxide"})
+    assert response.headers["content-type"].startswith("text/event-stream")
+    events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+    assert events[0]["stage"] and events[-1]["result"]["citations"]
+
+
+def test_tools_and_evidence():
+    from app.research_tools import parameters, checked_answer, query_text, relevant
+    from types import SimpleNamespace as Obj
+    c = Obj(citation_id=1, page_number=6, source_scope="fulltext",
+            excerpt="TABLE 4 Specific heat capacitySolid (J/kgK) Specific heat capacityLiquid (J/kgK) CCP1 1,000 2,200 CCP2 2,200 1,000")
+    rows = parameters([c])
+    assert len(rows) == 4 and rows[0]["value"] == 1000 and rows[1]["phase"] == "液相"
+    assert not parameters([Obj(**{**vars(c),"source_scope":"note"})])
+    assert "[证据1]" not in checked_answer("原文未说明", 1)
+    assert "无法核验" in checked_answer("[证据9]", 1)
+    assert "CCP1" in query_text("它们呢？", [Obj(question="CCP1 与 CCP2 的比热")])
+    assert not relevant([Obj(similarity=0.01,content="abcd")], "储热")
+
+
+
+def test_model_calls_allowed_tool_and_streams(monkeypatch):
+    import httpx
+    import json
+    from app.providers import KnowledgeContext, OpenAICompatibleProvider
+    from app.research_tools import research_answer, execute
+
+    c = KnowledgeContext(1, "Thermal storage", 6, "Results", "fulltext",
+        "TABLE 4 Specific heat capacitySolid (J/kgK) Specific heat capacityLiquid (J/kgK) CCP1 1,000 2,200 CCP2 2,200 1,000")
+    assert execute("shell", {}, [c]) == "工具或参数无效"
+    args = {"left":"CCP2","right":"CCP1","property":"比热容","phase":"固相"}
+    tool = {"type":"function","id":"step1","function":{"name":"compare_values","arguments":json.dumps(args)}}
+    decisions = iter([[tool], []])
+
+    def plan(url, **kwargs):
+        assert kwargs["json"]["tools"][1]["function"]["name"] == "compare_values"
+        return httpx.Response(200, request=httpx.Request("POST",url),
+            json={"choices":[{"message":{"tool_calls":next(decisions)}}]})
+
+    from contextlib import contextmanager
+    @contextmanager
+    def stream(method, url, **kwargs):
+        assert "1200.0" in kwargs["json"]["messages"][0]["content"]
+        body = "".join("data: "+json.dumps({"choices":[{"delta":{"content":x}}]})+"\n\n"
+                       for x in ["相差 1200 J/(kg·K)", "[证据1]"])
+        yield httpx.Response(200, request=httpx.Request(method,url), text=body+"data: [DONE]\n\n")
+
+    monkeypatch.setattr(httpx,"post",plan)
+    monkeypatch.setattr(httpx,"stream",stream)
+    events = []
+    provider = OpenAICompatibleProvider("", "https://test.invalid/v1", "fake", 5)
+    answer = research_answer(provider, "对比两种材料", [c], events.append, True)
+    assert answer.answer_markdown.endswith("[证据1]")
+    assert len([e for e in events if "delta" in e]) == 2
+    assert "1200.0" in next(e["output"] for e in events if e.get("tool") == "差值计算")
+
+
+
+def test_web_stream_releases_task_after_result(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from types import SimpleNamespace
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app import auth
+    from app.database import Base
+    from app.web_access import install_web_access
+    from app.models import TaskRun
+    from app.routers.knowledge import event_response
+    from app.ownership import current_user_id
+    engine = create_engine(f"sqlite:///{tmp_path/'stream.db'}",connect_args={"check_same_thread":False})
+    Base.metadata.create_all(engine)
+    api = FastAPI()
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    api.state.session_factory = factory
+    monkeypatch.setattr(auth,"authenticate",lambda *_: SimpleNamespace(id=7,is_admin=False))
+    monkeypatch.setattr(auth,"require_csrf",lambda *a,**kw: None)
+    install_web_access(api,SimpleNamespace(web_task_queue_limit=1,web_model_concurrency=1),factory)
+
+    @api.post("/api/v1/knowledge/ask")
+    def ask(request: Request):
+        def run(emit):
+            assert current_user_id.get()==7
+            with factory() as db:
+                assert db.query(TaskRun).order_by(TaskRun.id.desc()).first().status=="running"
+            emit({"stage":"检索"})
+            return SimpleNamespace(model_dump=lambda **kwargs: {"done":True})
+        return event_response(request,run)
+
+    with TestClient(api) as session:
+        for _ in range(2):
+            response=session.post("/api/v1/knowledge/ask")
+            assert '"result"' in response.text
+            with factory() as db:
+                assert db.get(TaskRun,int(response.headers["x-task-id"])).status=="completed"
+

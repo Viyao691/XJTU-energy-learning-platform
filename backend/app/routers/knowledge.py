@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from datetime import datetime
 
-from fastapi import Depends, HTTPException, Response
+from fastapi import Depends, HTTPException, Request, Response
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
@@ -67,6 +67,46 @@ from ._shared import (
     _saved_comparison_response,
     _saved_conversation_response,
 )
+
+
+from app.research_tools import relevant, checked_answer, query_text, research_answer, rerank
+
+
+def event_response(request, run):
+    """Bound the queue and release the upstream connection on client disconnect."""
+    import anyio
+    from fastapi.responses import StreamingResponse
+
+    async def events():
+        send, receive = anyio.create_memory_object_stream(16)
+
+        def emit(event):
+            anyio.from_thread.run(send.send, event)
+
+        def work():
+            try:
+                result = run(emit)
+                emit({"result":result.model_dump(mode="json")})
+            except HTTPException as exc:
+                emit({"error":exc.detail})
+            except (anyio.BrokenResourceError, anyio.ClosedResourceError):
+                return
+            except Exception:
+                emit({"error":"生成中断，请重试。"})
+            finally:
+                anyio.from_thread.run_sync(send.close)
+
+        async with anyio.create_task_group() as group:
+            group.start_soon(anyio.to_thread.run_sync, work)
+            async with receive:
+                async for event in receive:
+                    if "result" in event or "error" in event:
+                        request.state.research_status = "completed" if "result" in event else "failed"
+                    yield "data: " + json.dumps(event, ensure_ascii=False) + "\n\n"
+
+    return StreamingResponse(events(), media_type="text/event-stream",
+                             headers={"Cache-Control":"no-store","X-Accel-Buffering":"no"})
+
 
 
 def register_knowledge_routes(app, get_db) -> None:
@@ -258,8 +298,17 @@ def register_knowledge_routes(app, get_db) -> None:
     )
     def ask_knowledge(
         payload: KnowledgeAskRequest,
+        request: Request,
         db: Session = Depends(get_db),
-    ) -> KnowledgeAnswerResponse:
+    ):
+        if "text/event-stream" in request.headers.get("accept", ""):
+            use_tools = request.headers.get("x-research-tools") == "1"
+            return event_response(request, lambda emit: answer_library(payload, db, emit, use_tools))
+        return answer_library(payload, db)
+
+    def answer_library(payload, db, emit=None, use_tools=False):
+        if emit:
+            emit({"stage":"正在检索个人论文库"})
         settings = get_settings()
         try:
             embedding_provider = make_embedding_provider(
@@ -270,9 +319,9 @@ def register_knowledge_routes(app, get_db) -> None:
             )
             hits = retrieve_chunks(
                 db,
-                payload.question,
+                query_text(payload.question, payload.history),
                 embedding_provider,
-                limit=payload.max_citations,
+                limit=payload.max_citations if embedding_provider.name == "mock" else 1000,
             )
         except EmbeddingProviderError as exc:
             raise HTTPException(503, str(exc)) from None
@@ -282,6 +331,11 @@ def register_knowledge_routes(app, get_db) -> None:
                 "当前论文库尚未建立可用索引，请先点击“建立或更新索引”。",
             )
 
+        if embedding_provider.name != "mock":
+            query = query_text(payload.question, payload.history)
+            hits = rerank(relevant(hits, query), query)[:payload.max_citations]
+            if not hits:
+                raise HTTPException(422, "检索结果缺少相关证据，请补充材料编号或更换论文。")
         contexts = [
             KnowledgeContext(
                 citation_id=index,
@@ -303,27 +357,16 @@ def register_knowledge_routes(app, get_db) -> None:
             setting.vision_model,
         )
         try:
-            result = provider.answer_question(
-                _knowledge_conversation_prompt(
-                    payload.question,
-                    payload.history,
-                ),
-                contexts,
-            )
+            prompt = _knowledge_conversation_prompt(payload.question, payload.history)
+            if emit:
+                emit({"stage":f"已检索到 {len(hits)} 条候选材料"})
+                result = research_answer(provider, prompt, contexts, emit, use_tools)
+                emit({"stage":"正在核对引用编号"})
+            else:
+                result = provider.answer_question(prompt, contexts)
         except ModelProviderError as exc:
             raise HTTPException(503, str(exc)) from None
-        answer = sanitize_citation_markers(
-            result.answer_markdown,
-            len(contexts),
-        )
-        if not any(
-            f"[证据{index}]" in answer
-            for index in range(1, len(contexts) + 1)
-        ):
-            answer += "\n\n参考证据：" + "、".join(
-                f"[证据{index}]" for index in range(1, len(contexts) + 1)
-            )
-
+        answer = checked_answer(result.answer_markdown, len(contexts))
         level, confidence_explanation = confidence_from_hits(hits)
         citations = [
             KnowledgeCitationResponse(
@@ -387,9 +430,9 @@ def register_knowledge_routes(app, get_db) -> None:
             )
             hits = retrieve_chunks(
                 db,
-                payload.question,
+                query_text(payload.question, payload.history),
                 embedding_provider,
-                limit=payload.max_citations,
+                limit=payload.max_citations if embedding_provider.name == "mock" else 1000,
                 paper_ids=[paper_id],
             )
         except EmbeddingProviderError as exc:
@@ -397,6 +440,11 @@ def register_knowledge_routes(app, get_db) -> None:
         if not hits:
             raise HTTPException(409, "这篇论文尚未建立可用索引，请先更新索引。")
 
+        if embedding_provider.name != "mock":
+            query = query_text(payload.question, payload.history)
+            hits = rerank(relevant(hits, query), query)[:payload.max_citations]
+            if not hits:
+                raise HTTPException(422, "检索结果缺少相关证据，请补充材料编号或更换论文。")
         contexts = [
             KnowledgeContext(
                 citation_id=index,
@@ -424,11 +472,7 @@ def register_knowledge_routes(app, get_db) -> None:
             )
         except ModelProviderError as exc:
             raise HTTPException(503, str(exc)) from None
-        answer = sanitize_citation_markers(result.answer_markdown, len(contexts))
-        if not any(f"[证据{index}]" in answer for index in range(1, len(contexts) + 1)):
-            answer += "\n\n参考证据：" + "、".join(
-                f"[证据{index}]" for index in range(1, len(contexts) + 1)
-            )
+        answer = checked_answer(result.answer_markdown, len(contexts))
         level, confidence_explanation = confidence_from_hits(hits)
         citations = [
             KnowledgeCitationResponse(

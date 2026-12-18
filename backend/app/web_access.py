@@ -78,11 +78,37 @@ def install_web_access(app, settings, auth_factory):
                         db.commit()
                         task_id = task.id
             if task_id is not None:
-                async with slots:
+                await slots.acquire()
+                streamed = False
+                try:
                     task_state(task_id, status="running", started_at=datetime.utcnow(), attempt_count=1)
                     response = await call_next(request)
-                    task_state(task_id, status="completed" if response.status_code < 400 else "failed", completed_at=datetime.utcnow(), progress=1.0)
-                response.headers["X-Task-Id"] = str(task_id)
+                    response.headers["X-Task-Id"] = str(task_id)
+                    if response.headers.get("content-type", "").startswith("text/event-stream"):
+                        # Headers arrive before the model finishes. Keep both admission
+                        # controls until the final result, an error, or disconnection.
+                        async def tracked(body, owner, identifier):
+                            context = current_user_id.set(owner)
+                            try:
+                                async for chunk in body:
+                                    yield chunk
+                            finally:
+                                pending_users.discard(owner)
+                                slots.release()
+                                try:
+                                    state = getattr(request.state, "research_status", "interrupted")
+                                    task_state(identifier, status=state, completed_at=datetime.utcnow(),
+                                               progress=1.0 if state == "completed" else 0.0)
+                                finally:
+                                    current_user_id.reset(context)
+                        response.body_iterator = tracked(response.body_iterator, user.id, task_id)
+                        streamed = True
+                        queued_user = task_id = None
+                    else:
+                        task_state(task_id, status="completed" if response.status_code < 400 else "failed", completed_at=datetime.utcnow(), progress=1.0)
+                finally:
+                    if not streamed:
+                        slots.release()
             else:
                 response = await call_next(request)
             if not public:

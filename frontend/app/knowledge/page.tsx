@@ -5,7 +5,7 @@ import "./readability.css";
 import LatticeLoader from "../../components/react-bits/LatticeLoader";
 
 import Link from "next/link";
-import React, { FormEvent, useEffect, useState } from "react";
+import React, { FormEvent, useEffect, useRef, useState } from "react";
 
 import { WorkspaceHeader } from "../../components/WorkspacePrimitives";
 import { EvidenceDrawer } from "../../components/workspace/EvidenceDrawer";
@@ -25,13 +25,21 @@ export default function KnowledgePage() {
   const [status, setStatus] = useState<KnowledgeStatus | null>(null);
   const [question, setQuestion] = useState("");
   const [answers, setAnswers] = useState<KnowledgeAnswer[]>([]);
-  const [busy, setBusy] = useState<"index" | "ask" | null>(null);
+  const [busy, setBusy] = useState<"index" | "ask" | "save" | "open" | null>(null);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [statusError, setStatusError] = useState("");
   const [saved, setSaved] = useState<SavedConversationSummary[]>([]);
   const [selectedCitation, setSelectedCitation] = useState<KnowledgeAnswer["citations"][number] | null>(null);
   const [evidenceOpen, setEvidenceOpen] = useState(false);
+
+  const active = useRef<AbortController | null>(null);
+  const [stage, setStage] = useState("");
+  const [partial, setPartial] = useState("");
+  const [stream, setStream] = useState(true);
+  const [tools, setTools] = useState(false);
+  const [checks, setChecks] = useState<string[]>([]);
+  useEffect(() => () => active.current?.abort(), []);
 
   useEffect(() => {
     api
@@ -48,7 +56,7 @@ export default function KnowledgePage() {
 
   async function saveConversation() {
     if (!answers.length) return;
-    setBusy("ask");
+    setBusy("save");
     setError("");
     try {
       const item = await api.saveConversation(answers);
@@ -62,12 +70,18 @@ export default function KnowledgePage() {
   }
 
   async function openConversation(id: number) {
+    setBusy("open");
+    setError("");
     try {
       const item = await api.savedConversation(id);
       setAnswers(item.turns);
-      setMessage("已打开只读历史快照；继续追问会从当前页面的新会话开始。");
+      setPartial(""); setChecks([]); setQuestion("");
+      setSelectedCitation(null); setEvidenceOpen(false);
+      setMessage("已打开只读历史快照，追问将参考最近四轮。");
     } catch (errorValue) {
       setError(errorValue instanceof Error ? errorValue.message : "读取已保存会话失败");
+    } finally {
+      setBusy(null);
     }
   }
 
@@ -120,21 +134,38 @@ export default function KnowledgePage() {
       setError("请输入至少两个字的问题。");
       return;
     }
+    if (busy || active.current) return;
+    const controller = new AbortController();
+    active.current = controller;
     setBusy("ask");
+    setPartial(""); setChecks([]); setMessage("");
+    setStage("正在请求论文库…");
     setError("");
     try {
       const history = answers.slice(-4).map(item => ({
         question: item.question,
         answer_markdown: item.answer_markdown
       }));
-      const result = await api.askKnowledge(normalized, 6, history);
+      const result = await api.askKnowledge(normalized, 6, history, {
+        signal:controller.signal, stream, tools,
+        onEvent(event) {
+          if (controller.signal.aborted) return;
+          if (event.stage) setStage(event.stage);
+          if (event.delta) setPartial(text => text + event.delta);
+          if (event.tool) setChecks(items => [...items, event.tool + " " + event.output]);
+        }
+      });
+      if (controller.signal.aborted) return;
+      setPartial("");
       setAnswers(current => [...current, result]);
       setQuestion("");
     } catch (errorValue) {
+      if (controller.signal.aborted) return;
       setError(
         errorValue instanceof Error ? errorValue.message : "论文库问答失败"
       );
     } finally {
+      active.current = null;
       setBusy(null);
     }
   }
@@ -155,18 +186,25 @@ export default function KnowledgePage() {
           {isFollowUp ? "继续追问" : "向个人论文库提问"}
         </label>
         <textarea
-          id="knowledge-question"
+          id="knowledge-question" disabled={busy === "ask" || busy === "open"}
           maxLength={500}
           value={question}
           onChange={event => setQuestion(event.target.value)}
           placeholder={isFollowUp ? "可以继续提出相关问题，或追问上一轮分析的依据与限制。" : "例如：P2型层状氧化物中的层间滑移为什么会导致循环衰减？"}
         />
         <div className="row">
+          <label><input type="checkbox" checked={stream} disabled={!!busy} onChange={e => setStream(e.target.checked)} /> 流式回答</label>
+          <label><input type="checkbox" checked={tools} disabled={!!busy || !stream} onChange={e => setTools(e.target.checked)} /> 科研助手（最多额外调用模型两次）</label>
+          {busy === "ask" && <button type="button" onClick={() => {active.current?.abort(); setMessage("已停止接收，未完成的内容不会加入会话。");}}>停止回答</button>}
           <button type="submit" disabled={busy !== null}>{busy === "ask" ? "正在检索并回答…" : isFollowUp ? "继续追问" : "检索并回答"}</button>
           <span className="muted">{question.length} / 500</span>
         </div>
       </form>
-      {busy === "ask" && <LatticeLoader label="正在检索并回答…" showTimer />}
+      {busy === "ask" && <LatticeLoader label={stage} showTimer />}
+        {busy === "save" && <p role="status">正在保存会话…</p>}
+        {checks.length > 0 && <details><summary>本次工具核验记录（{checks.length}）</summary>
+          {checks.map((item, i) => <p key={i} style={{overflowWrap:"anywhere",whiteSpace:"pre-wrap"}}>{item}</p>)}</details>}
+        {partial && <div className="card" style={{whiteSpace:"pre-wrap", overflowWrap:"anywhere"}}><strong>生成草稿，引用尚未核查</strong><p>{partial}</p></div>}
 
       <div className="card knowledge-status">
         <div>
@@ -228,12 +266,12 @@ export default function KnowledgePage() {
 
           <section className="knowledge-sources-panel">
             <p className="evidence-kicker">CITED SOURCES</p><h2>原文证据</h2>
-            <p className="muted">{answer.citations.length} 条引用 · 来源范围见各卡片标记</p>
+            <p className="muted">{answer.citations.length} 条候选材料 · 请核对原文</p>
             <div className="citation-list">
               {answer.citations.map(citation => (
                 <article className="card citation-card" key={citation.citation_id}>
                   <div className="citation-heading">
-                    <strong>证据 {citation.citation_id}</strong>
+                    <strong>证据 {citation.citation_id}</strong><small>{answer.answer_markdown.includes("[证据" + citation.citation_id + "]") ? "回答中引用" : "候选材料"}</small>
                     <span className="status">
                       {citation.source_scope === "fulltext"
                         ? "全文证据"
@@ -286,7 +324,7 @@ export default function KnowledgePage() {
           <h2>已保存会话</h2>
           {saved.map(item => (
             <div className="row" key={item.id}>
-              <button type="button" onClick={() => openConversation(item.id)}>{item.title}</button>
+              <button type="button" disabled={busy !== null} onClick={() => openConversation(item.id)}>{item.title}</button>
               <button type="button" onClick={() => deleteConversation(item.id)}>删除</button>
             </div>
           ))}

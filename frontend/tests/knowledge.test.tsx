@@ -175,7 +175,8 @@ describe("KnowledgePage", () => {
           question: firstAnswer.question,
           answer_markdown: firstAnswer.answer_markdown
         }
-      ]
+      ],
+      expect.objectContaining({stream:true, tools:false})
     );
   });
 
@@ -194,4 +195,21 @@ describe("KnowledgePage", () => {
     });
     expect(screen.getByText("会话已保存为只读历史快照。") ).toBeTruthy();
   });
+
+  it("blocks history changes during generation and ignores an aborted answer", async () => {
+    const user = userEvent.setup();
+    let finish!: (result: typeof firstAnswer) => void;
+    apiMocks.askKnowledge.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    apiMocks.savedConversations.mockResolvedValueOnce({items:[{id:8,title:"旧会话"}]});
+    render(<KnowledgePage />);
+    const prior = await screen.findByRole("button", { name:"旧会话" });
+    fireEvent.change(screen.getByLabelText("向个人论文库提问"), {target:{value:"材料性能"}});
+    await user.click(screen.getByRole("button", {name:"检索并回答"}));
+    expect((prior as HTMLButtonElement).disabled).toBe(true);
+    await user.click(screen.getByRole("button", {name:"停止回答"}));
+    finish(firstAnswer);
+    await waitFor(() => expect((prior as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.queryByText(firstAnswer.question)).toBeNull();
+  });
+
 });
